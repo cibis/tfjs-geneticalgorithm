@@ -1,5 +1,7 @@
 import os
+import shutil
 import uuid
+import pika
 import tensorflow as tf
 from pathlib import Path
 import urllib.request
@@ -70,7 +72,7 @@ class CustomEarlyStopCallback(callbacks.Callback):
     def on_epoch_end(self, epoch, logs=None):
         self.stopped_epoch = epoch + 1
 
-        if self.model_training_time_threshold is not None: 
+        if self.model_training_time_threshold: # 0 or None: no limit
             time_delta = timedelta(seconds=self.model_training_time_threshold)
             if datetime.now() > self.training_start_time + time_delta:
                 print(f"Model training timeout abort. Epoch {self.stopped_epoch}")
@@ -80,8 +82,7 @@ class CustomEarlyStopCallback(callbacks.Callback):
                 self.model.stop_training = True
         if self.baseline is not None and ((logs.get('loss') is not None and logs.get('loss') > self.baseline) or (logs.get('val_loss') is not None and logs.get('val_loss') > self.baseline)):  
             print(f"Early threshold abort. Epoch {self.stopped_epoch} ")
-            self.model.stop_training = True    
-            time.sleep(5)                   
+            self.model.stop_training = True
 
         signalHeartbeat(self.phenotype["_id"], {
             "jobName": os.environ["JOB_NAME"], 
@@ -139,7 +140,12 @@ class DataSet:
                             firstBatch["itemsCnt"] = itemsCnt
                             f.seek(0)
                             f.write(json.dumps(firstBatch))
-              os.rename(self.cacheFileDir, f"{CACHE_STORAGE}{self.cache_id}/")
+              try:
+                   os.rename(self.cacheFileDir, f"{CACHE_STORAGE}{self.cache_id}/")
+              except OSError:
+                   # another worker sharing this folder finished the same download first
+                   if not os.path.isdir(f"{CACHE_STORAGE}{self.cache_id}/"): raise
+                   shutil.rmtree(self.cacheFileDir)
               self.cacheFileDir = f"{CACHE_STORAGE}{self.cache_id}/"
          if (itemsCnt==0):
             with open(f"{self.cacheFileDir}0.json", "r") as f:
@@ -168,44 +174,41 @@ class DataSet:
 
          print(f"self.minBatchIndex: {self.minBatchIndex}, self.maxBatchIndex: {self.maxBatchIndex}, itemsCnt: {itemsCnt}")    
 
+         if self.minBatchIndex > self.maxBatchIndex:
+              raise Exception(f"not enough rows for one batch of {self.options['batch_size']} in this part of the data set")
+
+         self.index = self.minBatchIndex
          self.__next__()
-         self.index = 0
+         self.index = self.minBatchIndex
 
     def __iter__(self):
-         self.index = 0
+         self.index = self.minBatchIndex
          return self
 
+    def loadCacheBatch(self, cacheBatchIndex):
+         if cacheBatchIndex != self.lastLoadedCacheBatchIndex:
+              with open(f"{self.cacheFileDir}{cacheBatchIndex}.json", "r") as f:
+                   self.lastLoadedCacheBatch = json.loads(f.read())
+              self.lastLoadedCacheBatchIndex = cacheBatchIndex
+         return self.lastLoadedCacheBatch
+
     def __next__(self):
+          if self.index > self.maxBatchIndex:
+               raise StopIteration
           targetCacheBatchIndex = math.floor(self.index * self.options["batch_size"] / self.cache_batch_size)
-          nextCacheBatchIndex = math.floor((self.index + 1) * self.options["batch_size"] / self.cache_batch_size)
           indexWithinTheCacheBatch = ((self.index * self.options["batch_size"]) % self.cache_batch_size)
-          moreBatchesInTheCacheBatch = indexWithinTheCacheBatch + self.options["batch_size"] < self.cache_batch_size
-          
-          self.entierCacheBatch = self.lastLoadedCacheBatch
-          if (self.lastLoadedCacheBatchIndex == None or targetCacheBatchIndex != self.lastLoadedCacheBatchIndex):
-            with open(f"{self.cacheFileDir}{targetCacheBatchIndex}.json", "r") as f:
-                self.entierCacheBatch = json.loads(f.read())
-          self.lastLoadedCacheBatch = self.entierCacheBatch
-          self.lastLoadedCacheBatchIndex = targetCacheBatchIndex
-          itemsLeftInTheCacheBatchToAdd = min(len(self.entierCacheBatch["xs"]) - indexWithinTheCacheBatch, self.options["batch_size"])
-          batch = { "xs": self.entierCacheBatch["xs"][slice(indexWithinTheCacheBatch, indexWithinTheCacheBatch + itemsLeftInTheCacheBatchToAdd)], "ys": self.entierCacheBatch["ys"][slice(indexWithinTheCacheBatch, indexWithinTheCacheBatch + itemsLeftInTheCacheBatchToAdd)] }
-          file_path = Path(f"{self.cacheFileDir}{nextCacheBatchIndex}.json")
-          if (len(batch["xs"]) < self.options["batch_size"] and not moreBatchesInTheCacheBatch and file_path.exists()):
+          entierCacheBatch = self.loadCacheBatch(targetCacheBatchIndex)
+          last = indexWithinTheCacheBatch + self.options["batch_size"]
+          batch = { "xs": entierCacheBatch["xs"][indexWithinTheCacheBatch:last], "ys": entierCacheBatch["ys"][indexWithinTheCacheBatch:last] }
+          missing = self.options["batch_size"] - len(batch["xs"])
+          if missing > 0:
                 #since cache batch is bigger than a training batch
                 #next cache batch should have enough items for the training batch
-                targetCacheBatchIndex=targetCacheBatchIndex+1
-                with open(f"{self.cacheFileDir}{targetCacheBatchIndex}.json", "r") as f:
-                    entierCacheBatch = json.loads(f.read())
-                self.lastLoadedCacheBatch = entierCacheBatch
-                self.lastLoadedCacheBatchIndex = targetCacheBatchIndex
-                batch["xs"] = batch["xs"] + self.entierCacheBatch["xs"][slice(0, self.options["batch_size"] - len(batch["xs"]))]
-                batch["ys"] = batch["ys"] + self.entierCacheBatch["ys"][slice(0, self.options["batch_size"] - len(batch["ys"]))]
-          
+                entierCacheBatch = self.loadCacheBatch(targetCacheBatchIndex + 1)
+                batch["xs"] = batch["xs"] + entierCacheBatch["xs"][:missing]
+                batch["ys"] = batch["ys"] + entierCacheBatch["ys"][:missing]
 
           self.index=self.index+1
-          file_path = Path(f"{self.cacheFileDir}{nextCacheBatchIndex}.json")
-          done = self.index > self.maxBatchIndex or (not moreBatchesInTheCacheBatch and not file_path.exists())
-          #print(f"self.index: {self.index}, done: {done}, self.maxBatchIndex: {self.maxBatchIndex}, targetCacheBatchIndex: {targetCacheBatchIndex}, nextCacheBatchIndex: {nextCacheBatchIndex}, indexWithinTheCacheBatch: {indexWithinTheCacheBatch}, moreBatchesInTheCacheBatch: {moreBatchesInTheCacheBatch}")
           if self.shape == None:
                vshape = tf.constant(batch["xs"]).shape.as_list()
                vshape[0] = None
@@ -215,13 +218,10 @@ class DataSet:
                self.output_shape = tf.TensorShape(vshape)               
             #    print(f"input shape: {self.input_shape}")
             #    print(f"output shape: {self.output_shape}")
-          if done: 
-               raise StopIteration
-          #return { "value": { "xs": tf.constant(batch["xs"]), "ys": tf.constant(batch["ys"]) }, "done": done }
           return batch["xs"],batch["ys"]
 
 
-def trainModel(wguid, model, workerdata, trainDS, trainDS_genRes, trainValidationDS, trainValidationDS_genRes, validationDS, validationDS_genRes, patience=5):
+def trainModel(wguid, model, workerdata, trainDS, trainValidationDS, validationDS, patience=5):
     early_stopping = tf.keras.callbacks.EarlyStopping(monitor='val_loss',
                                                         patience=patience,
                                                         mode='min',
@@ -229,20 +229,17 @@ def trainModel(wguid, model, workerdata, trainDS, trainDS_genRes, trainValidatio
     
     custom_early_stopping = CustomEarlyStopCallback(workerdata.get("modelTrainingTimeThreshold"), workerdata.get("baseline"), workerdata["phenotype"], wguid)
 
-    history = model.fit(trainDS, epochs=workerdata["phenotype"]["epochs"], steps_per_epoch = trainDS_genRes.maxBatchIndex - trainDS_genRes.minBatchIndex + 1, validation_steps = trainValidationDS_genRes.maxBatchIndex - trainValidationDS_genRes.minBatchIndex + 1,
+    history = model.fit(trainDS, epochs=workerdata["phenotype"]["epochs"],
                         validation_data=trainValidationDS,
                         callbacks=[early_stopping, callbacks.TerminateOnNaN(), custom_early_stopping])  
     
     val_performance = model.evaluate(validationDS, return_dict=True)
     predictions = model.predict(validationDS)
     loss = val_performance["loss"]
-    if min(early_stopping.best_epoch, early_stopping.stopped_epoch) > 0:        
-        print(f'adjusted epoch: original: {workerdata["phenotype"]["epochs"]}, new: {min(early_stopping.best_epoch, early_stopping.stopped_epoch)}')
-        workerdata["phenotype"]["epochs"] = min(early_stopping.best_epoch, early_stopping.stopped_epoch)
-
-    elif custom_early_stopping.stopped_epoch > 0:        
-        print(f'adjusted epoch: original: {workerdata["phenotype"]["epochs"]}, new: {custom_early_stopping.stopped_epoch}')
-        workerdata["phenotype"]["epochs"] = custom_early_stopping.stopped_epoch     
+    # the best weights are restored after training, so report the number of epochs that produced them
+    epochs = early_stopping.best_epoch + 1
+    print(f'adjusted epoch: original: {workerdata["phenotype"]["epochs"]}, new: {epochs}')
+    workerdata["phenotype"]["epochs"] = epochs
 
     workerdata["phenotype"]["validationLoss"] = loss
     keras_model_path = f'{CACHE_STORAGE}{wguid}.keras'
@@ -258,63 +255,95 @@ def trainModel(wguid, model, workerdata, trainDS, trainDS_genRes, trainValidatio
 
     return res
 
-buildModel = None
+MAX_JOB_ATTEMPTS = 3
+# A job is held until it is answered. RabbitMQ allows 30 minutes for that by default, too short for long trainings:
+# raise consumer_timeout on the broker (see rabbitmq/rabbitmq-statefulset.yaml). RabbitMQ 4 rejects it as a queue argument.
+
+def processJob(workerData):
+    wguid = guidGenerator()
+    print(f"Worker {wguid} started")
+    batchSize = workerData["phenotype"]["batchSize"]
+    trainSource = workerData["tensors"]["trainingDataSetSource"]
+    validationSource = workerData["tensors"]["validationDataSetSource"]
+    trainOptions = { "batch_size": batchSize, "first": (1-workerData["validationSplit"]) * 100 }
+    trainValidationOptions = { "batch_size": batchSize, "last": workerData["validationSplit"] * 100 }
+    validationOptions = { "batch_size": batchSize }
+
+    def dataset(source, options):
+        # DataSet changes its options, so each one gets a copy
+        info = ds_gen(source, dict(options))
+        return info, tf.data.Dataset.from_generator(generator=lambda: ds_gen(source, dict(options)),
+            output_types=(tf.float32, tf.float32),
+            output_shapes=(info.input_shape, info.output_shape))
+
+    trainInfo, trainDS = dataset(trainSource, trainOptions)
+    _, trainValidationDS = dataset(trainSource, trainValidationOptions)
+    _, validationDS = dataset(validationSource, validationOptions)
+
+    local_ns = {}
+    exec(workerData["modelJson"]["buildModel"], None, local_ns)
+    model = local_ns["buildModel"](workerData, trainInfo.input_shape)
+    # modelAbortThreshold: epochs without improvement before training stops
+    return trainModel(wguid, model, workerData, trainDS, trainValidationDS, validationDS, patience=workerData.get("modelAbortThreshold") or 5)
+
+def replyFailure(phenotype, reason):
+    # no modelJson and no loss: the sender treats this candidate as failed
+    writeQueue(phenotype["_id"], { "validationLoss": None, "phenotype": phenotype, "error": str(reason) })
+
+def handleMessage(ch, method, properties, body):
+    try:
+        workerData = json.loads(body.decode("utf-8"))["workerData"]
+        phenotype = workerData["phenotype"]
+        phenotype["_id"]
+    except Exception:
+        print("Unreadable job dropped")
+        print(traceback.format_exc())
+        ch.basic_ack(delivery_tag = method.delivery_tag)
+        return
+
+    # The job is acknowledged only once it is answered. If this worker dies first, RabbitMQ gives the job to
+    # another worker, marked as redelivered. It is then sent again with a counter, so that a job which always
+    # kills its worker is given up after MAX_JOB_ATTEMPTS.
+    attempt = (properties.headers or {}).get("x-attempt", 1)
+    if method.redelivered:
+        attempt += 1
+        if attempt > MAX_JOB_ATTEMPTS:
+            replyFailure(phenotype, f"worker lost {MAX_JOB_ATTEMPTS} times")
+        else:
+            ch.basic_publish(exchange='', routing_key=inputQueue, body=body,
+                             properties=pika.BasicProperties(delivery_mode=2, headers={ "x-attempt": attempt }))
+        ch.basic_ack(delivery_tag = method.delivery_tag)
+        return
+
+    originalPhenotype = dict(phenotype)
+    try:
+        response = processJob(workerData)
+        if not math.isfinite(response["validationLoss"]):
+            raise ValueError(f"loss is {response['validationLoss']}")
+    except Exception as job_err:
+        print(traceback.format_exc())
+        replyFailure(originalPhenotype, job_err)
+    else:
+        writeQueue(phenotype["_id"], response)
+    ch.basic_ack(delivery_tag = method.delivery_tag)
+    # free what TensorFlow keeps from this model
+    tf.keras.backend.clear_session()
 
 def readQueue():
-    try:
-        def callback(ch, method, properties, body):
-            global buildModel
-            if body != None:
-                try:
-                    print(body)
-                    rabbitmq.channel.basic_ack(delivery_tag = method.delivery_tag)
-                    rabbitmq.close()
-                    wguid = guidGenerator()
-                    print(f"Worker {wguid} started")
-                    message = json.loads(body.decode("utf-8"))
-                    workerData = message["workerData"]
-                    trainDS_genRes = ds_gen(workerData["tensors"]["trainingDataSetSource"], { "batch_size": workerData["phenotype"]["batchSize"], "first": (1-workerData["validationSplit"]) * 100 })
-                    trainValidationDS_genRes = ds_gen(workerData["tensors"]["trainingDataSetSource"], { "batch_size": workerData["phenotype"]["batchSize"], "last": workerData["validationSplit"] * 100 })
-                    validationDS_genRes = ds_gen(workerData["tensors"]["validationDataSetSource"], { "batch_size": workerData["phenotype"]["batchSize"] })
-
-                    if buildModel == None:
-                        local_ns = {}
-                        exec(workerData["modelJson"]["buildModel"], None, local_ns)
-                        buildModel = local_ns["buildModel"]
-                    model = buildModel(workerData, trainDS_genRes.input_shape)
-                    trainDS_genRes = ds_gen(workerData["tensors"]["trainingDataSetSource"], { "batch_size": workerData["phenotype"]["batchSize"], "first": (1-workerData["validationSplit"]) * 100 })
-                    trainValidationDS_genRes = ds_gen(workerData["tensors"]["trainingDataSetSource"], { "batch_size": workerData["phenotype"]["batchSize"], "last": workerData["validationSplit"] * 100 })
-                    validationDS_genRes = ds_gen(workerData["tensors"]["validationDataSetSource"], { "batch_size": workerData["phenotype"]["batchSize"] })
-
-                    trainDS = tf.data.Dataset.from_generator(generator=lambda:ds_gen(workerData["tensors"]["trainingDataSetSource"], { "batch_size": workerData["phenotype"]["batchSize"], "first": (1-workerData["validationSplit"]) * 100 }),
-                        output_types=(tf.float32, tf.float32),
-                        output_shapes = (trainDS_genRes.input_shape,trainDS_genRes.output_shape))
-                    trainValidationDS = tf.data.Dataset.from_generator(generator=lambda:ds_gen(workerData["tensors"]["trainingDataSetSource"], { "batch_size": workerData["phenotype"]["batchSize"], "last": workerData["validationSplit"] * 100 }),
-                        output_types=(tf.float32, tf.float32),
-                        output_shapes = (trainValidationDS_genRes.input_shape,trainValidationDS_genRes.output_shape))  
-                    validationDS = tf.data.Dataset.from_generator(generator=lambda:ds_gen(workerData["tensors"]["validationDataSetSource"], { "batch_size": workerData["phenotype"]["batchSize"] }),
-                        output_types=(tf.float32, tf.float32),
-                        output_shapes = (validationDS_genRes.input_shape,validationDS_genRes.output_shape))   
-                    trainRes = trainModel(wguid, model, workerData, trainDS, trainDS_genRes, trainValidationDS, trainValidationDS_genRes, validationDS, validationDS_genRes)                 
-                    
-                    writeQueue(trainRes["phenotype"]["_id"], trainRes)
-                except Exception as callback_err:
-                    print(traceback.format_exc())
-            time.sleep(3)
-            readQueue()
-
-        rabbitmq = RabbitMQ(RABBITMQ_HOST, RABBITMQ_PORT)
-        rabbitmq.consume(inputQueue, callback)
-        #callback(None, None, None, rabbitmq.get(inputQueue))
-    except Exception as err:
-        print(traceback.format_exc())
-        time.sleep(3)
+    while True:
+        rabbitmq = None
         try:
-            rabbitmq.close()
-        except:
-            None
-        print("trying to re-establish connection")
-        readQueue()
+            rabbitmq = RabbitMQ(RABBITMQ_HOST, RABBITMQ_PORT)
+            rabbitmq.consume(inputQueue, handleMessage)
+        except Exception:
+            print(traceback.format_exc())
+            print("trying to re-establish connection")
+            time.sleep(3)
+        finally:
+            try:
+                rabbitmq.close()
+            except Exception:
+                pass
 
 def writeQueue(id, tfjsJobResponse):
     outputQueue = f"{outputQueuePrefix}-{id}"
@@ -323,13 +352,18 @@ def writeQueue(id, tfjsJobResponse):
     rabbitmq.close()  
 
 def signalHeartbeat(id, data):
+    # progress information only: a problem here must not stop the training
     heartbeatOutputQueue = f"{outputQueuePrefix}-{id}-heartbeat"
-    rabbitmq = RabbitMQ(RABBITMQ_HOST, RABBITMQ_PORT)
-    rabbitmq.publish(heartbeatOutputQueue, json.dumps(data))
-    rabbitmq.close()      
+    try:
+        rabbitmq = RabbitMQ(RABBITMQ_HOST, RABBITMQ_PORT)
+        # keep only the latest heartbeat, and let the queue disappear an hour after its last use
+        rabbitmq.publish(heartbeatOutputQueue, json.dumps(data), { "x-max-length": 1, "x-expires": 60 * 60 * 1000 })
+        rabbitmq.close()
+    except Exception:
+        print(traceback.format_exc())
 
 def ds_gen(data_source, options):
-     trainDS = DataSet(data_source["host"], data_source["path"], data_source["port"], data_source["pre_cache"], data_source["cache_batch_size"], options)
+     trainDS = DataSet(data_source["host"], data_source["path"], data_source["port"], data_source["cache_id"], data_source["cache_batch_size"], options)
      trainDS.download()
      return trainDS
 

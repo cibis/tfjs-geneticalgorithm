@@ -1,6 +1,6 @@
 {
   "name": "tfjs-geneticalgorithm",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Train/Evolve/Optimize tensorflow js models with a genetic algorithm. Forked from https://github.com/panchishin/geneticalgorithm",
   "main": "index.js",
   "repository": {
@@ -8,7 +8,10 @@
     "url": "git+https://github.com/cibis/tfjs-geneticalgorithm.git"
   },
   "scripts": {
-    "test": "mocha --timeout 20000"
+    "test": "mocha --timeout 20000",
+    "test:python": "cd distributed-training/kubernetes/docker/python_worker && python -m unittest test_worker",
+    "test:integration": "mocha --timeout 900000 test/integration/integration.js",
+    "test:k8s": "mocha --timeout 900000 test/integration/k8s.js"
   },
   "keywords": [
     "genetic",

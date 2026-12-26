@@ -68,7 +68,7 @@ async function testPredefinedModelsAgainstGA() {
                 var newPhenotype = {
                     epochs: ga.mutateNumber(oldPhenotype.epochs, true, 3, true, 5),
                     batchSize: ga.mutateNumber(oldPhenotype.batchSize, true, 5, true, 10),
-                    learningRate: ga.mutateNumber(oldPhenotype.learningRate, false, 0.005, true),
+                    learningRate: ga.mutateNumberLog(oldPhenotype.learningRate, 3, 0.00001, 0.1),
                     hiddenLayerUnits: ga.mutateNumber(oldPhenotype.hiddenLayerUnits, true, 100, true, 1, 300),
                     activation: ga.mutateOptions(oldPhenotype.activation, ga.ACTIVATIONS),
                     kernelInitializer: ga.mutateOptions(oldPhenotype.kernelInitializer, ga.KERNEL_INITIALIZERS),
@@ -85,9 +85,9 @@ async function testPredefinedModelsAgainstGA() {
                         newPhenotype.hiddenLayers = 0;
                         break;
                     case "mlp":
-                        newPhenotype.hiddenLayers = ga.mutateNumber(oldPhenotype.hiddenLayers, true, 200, false, 1, 10);
+                        newPhenotype.hiddenLayers = ga.mutateNumber(oldPhenotype.hiddenLayers, true, 2, true, 1, 10);
                         if (newPhenotype.add_dropout) {
-                            newPhenotype.dropoutRate = ga.mutateNumber(newPhenotype.dropoutRate, false, 50, false, 0, 1);
+                            newPhenotype.dropoutRate = ga.mutateNumber(oldPhenotype.dropoutRate, false, 0.2, false, 0, 0.8);
                         }
                         break;
                     case "simpleRNN":
@@ -95,7 +95,7 @@ async function testPredefinedModelsAgainstGA() {
                     case "lstm":
                         newPhenotype.hiddenLayers = 1;
                         if (newPhenotype.add_dropout) {
-                            newPhenotype.recurrentDropout = ga.mutateNumber(newPhenotype.recurrentDropout, false, 50, false, 0, 1);
+                            newPhenotype.recurrentDropout = ga.mutateNumber(oldPhenotype.recurrentDropout, false, 0.2, false, 0, 0.8);
                         }
                         break;
                 }
@@ -109,7 +109,6 @@ async function testPredefinedModelsAgainstGA() {
                 case "linear":
                     {
                         model.add(tf.layers.flatten({ inputShape }));
-                        model.add(tf.layers.dense({ units: 1 }));
                     }
                     break;
                 case "mlp":
@@ -118,6 +117,7 @@ async function testPredefinedModelsAgainstGA() {
                         model.add(tf.layers.dense({
                             units: phenotype.hiddenLayerUnits,
                             activation: phenotype.activation,
+                            kernelInitializer: phenotype.kernelInitializer
                         }));
 
                         for (var i = 1; i < phenotype.hiddenLayers; i++) {
@@ -138,6 +138,7 @@ async function testPredefinedModelsAgainstGA() {
                         model.add(tf.layers.simpleRNN({
                             units: phenotype.hiddenLayerUnits,
                             activation: phenotype.activation,
+                            kernelInitializer: phenotype.kernelInitializer,
                             inputShape,
                             dropout: (phenotype.add_dropout ? phenotype.dropoutRate : 0) || 0,
                             recurrentDropout: (phenotype.add_dropout ? phenotype.recurrentDropout : 0) || 0
@@ -149,6 +150,7 @@ async function testPredefinedModelsAgainstGA() {
                         model.add(tf.layers.gru({
                             units: phenotype.hiddenLayerUnits,
                             activation: phenotype.activation,
+                            kernelInitializer: phenotype.kernelInitializer,
                             inputShape,
                             dropout: (phenotype.add_dropout ? phenotype.dropoutRate : 0) || 0,
                             recurrentDropout: (phenotype.add_dropout ? phenotype.recurrentDropout : 0) || 0
@@ -160,6 +162,7 @@ async function testPredefinedModelsAgainstGA() {
                         model.add(tf.layers.lstm({
                             units: phenotype.hiddenLayerUnits,
                             activation: phenotype.activation,
+                            kernelInitializer: phenotype.kernelInitializer,
                             inputShape,
                             dropout: (phenotype.add_dropout ? phenotype.dropoutRate : 0) || 0,
                             recurrentDropout: (phenotype.add_dropout ? phenotype.recurrentDropout : 0) || 0

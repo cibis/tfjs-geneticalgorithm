@@ -1,4 +1,5 @@
-const tf = require('@tensorflow/tfjs-node');
+const lazy = load => new Proxy({}, { get: (_, k) => load()[k] });
+const tf = lazy(() => require('@tensorflow/tfjs-node'));
 
 function guidGenerator() {
     var S4 = function () {
@@ -61,6 +62,7 @@ function initConsoleLogTimestamps(){
 }
 
 module.exports = {
+    lazy,
     guidGenerator,
     optimizerBuilderFunction,
     initConsoleLogTimestamps

@@ -26,18 +26,19 @@ class RabbitMQ:
         if self.connection and not self.connection.is_closed:
             self.connection.close()
 
-    def consume(self, queue_name, callback):
+    def consume(self, queue_name, callback, arguments=None):
         if not self.channel:
             raise Exception("Connection is not established.")
+        self.channel.queue_declare(queue=queue_name, durable=True, arguments=arguments)
         self.channel.basic_qos(prefetch_count=1)
         self.channel.basic_consume(queue=queue_name, on_message_callback=callback, auto_ack=False)
         self.channel.start_consuming()
         
 
-    def publish(self, queue_name, message):
+    def publish(self, queue_name, message, arguments=None):
         if not self.channel:
             raise Exception("Connection is not established.")
-        self.channel.queue_declare(queue=queue_name, durable=True)
+        self.channel.queue_declare(queue=queue_name, durable=True, arguments=arguments)
         self.channel.basic_publish(exchange='',
                                    routing_key=queue_name,
                                    body=message,

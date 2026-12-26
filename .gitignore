@@ -4,3 +4,25 @@ npm-debug.log
 models
 cache
 distributed-training/kubernetes/docker/python_worker/__pycache__/*.pyc
+
+# secrets and local configuration
+.env
+.env.*
+*.pem
+*.key
+*.pfx
+*.p12
+id_rsa*
+kubeconfig*
+*.kubeconfig
+kb-config*.yaml
+kb-config*.yml
+.claude/settings.local.json
+
+# generated files
+__pycache__/
+*.pyc
+*.tmp
+tmp_*/
+_runtime/cache/
+_runtime/models/

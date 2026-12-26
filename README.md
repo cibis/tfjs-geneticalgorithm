@@ -1,126 +1,128 @@
+# tfjs-geneticalgorithm
 
-Train/Evolve/Optimize tensorflow js models with a genetic algorithm. Forked from [panchishin/geneticalgorithm](https://github.com/panchishin/geneticalgorithm)
+Evolve and optimize TensorFlow.js models (and any other task you can score) with a genetic algorithm. Forked from [panchishin/geneticalgorithm](https://github.com/panchishin/geneticalgorithm).
 
-Original code was updated to enable asynchronous and distributed evolution with extra functionality to facilitate tensorflow.js model structure and hyperparameter evolution and optimization.
+The GA mutates and recombines model designs (layers, units, activation, optimizer, learning rate, ...), trains each candidate, keeps the best and repeats. Training a population is slow, so the original code was extended to run it asynchronously and distributed.
 
-Genetic Algorithms(GA) when using for model evolution is a time consuming process so one of the main problems was to speed up the process by using asyncrounus and distributed model training.  This package covers three execution modes:
-- Single Thread
-- Node.js Workers
-- Kubernetes Job(minikube)
+![Best loss per generation of a real run](docs/images/evolution.png)
 
-GA evolution resulting models are stored in the _runtime\best subfolder and can be tested using 
-```
-node examples\boston-housing\run-best-saved-models.js
-```
+## Contents
+[Execution modes](#execution-modes) · [Quick start](#quick-start) · [Configuration](#configuration) · [Mutation helpers](#mutation-helpers) · [Distributed training](#distributed-training) · [Tests](#tests) · [Changelog](#changelog)
 
-The examples/boston-housing sub-folder allows you to run the [boston-housing](https://github.com/tensorflow/tfjs-examples/blob/master/boston-housing) example against the GA algorithm 
-- Single Thread: 
-```
-node examples\boston-housing\run-basic.js
-```
-- Node.js Workers:
-```
-node examples\boston-housing\run-workers.js
-```
-- Kubernetes Job(minikube. requires some [pre-configuration](#kubernetes)):
-```
-node examples\boston-housing\run-kubernetes.js
-```
-![](_runtime/screenshots/loss-chart.jpg?raw=true)
-![](_runtime/screenshots/final.jpg?raw=true)
+## Execution modes
 
-Section Links : [Constructor](#constructor) , [Kubernetes](#kubernetes), [Tests](#tests), [Coming-Next](#coming-next)
-# Constructor
-### TFJSGeneticAlgorithmConstructor constructor
+![The four execution modes](docs/images/execution-modes.png)
+
+| Mode | Where training runs | Example (Boston housing) |
+|---|---|---|
+| Single thread | in the GA process | `node examples\boston-housing\run-basic.js` |
+| Node.js workers | `worker_threads` | `node examples\boston-housing\run-workers.js` |
+| Local queue | Python or Node workers on RabbitMQ, as local processes or in docker | `worker_local_starter.js`, see [Distributed training](#distributed-training) |
+| Kubernetes Job | Python or Node worker pods on RabbitMQ (minikube) | `node examples\boston-housing\run-kubernetes.js` |
+
+Winning models are stored in `_runtime\best` and can be tried with `node examples\boston-housing\run-best-saved-models.js`. The Jena weather examples (`examples\jena-weather`) are much slower; the Kubernetes one uses the Python worker.
+
+## Quick start
+
 ```js
 var TFJSGeneticAlgorithmConstructor = require('tfjs-geneticalgorithm')
-var ga = TFJSGeneticAlgorithmConstructor( config )
+var ga = TFJSGeneticAlgorithmConstructor({
+    populationSize: 100,
+    baseline: 24,                                // candidates with a worse loss are dropped
+    tensors: new DataService.DataSetSources(     // data comes from an HTTP data service, see examples\example-data-service.js
+        new DataService.DataSetSource("127.0.0.1", "/boston-housing-training", "3000", "boston-housing-training", 333),
+        new DataService.DataSetSource("127.0.0.1", "/boston-housing-validation", "3000", "boston-housing-validation", 173)
+    ),
+    parameterMutationFunction: (old) => newDesign,   // build a new design from an old one (undefined for the first)
+    modelBuilderFunction: (design) => model          // build the tfjs model of a design
+})
 
+var best = await ga.evolve(5);                   // 5 generations, returns the best design
+best = await ga.cloneCompete(best, 100);         // optional: retrain 100 copies and keep the best
 ```
-The minimal configuration for constructing a GeneticAlgorithm calculator is like so:
+
+## Configuration
+
+| Setting | Meaning |
+|---|---|
+| `populationSize`, `baseline`, `validationSplit` | population, loss limit for survivors, share of the training data held back for early stopping |
+| `modelAbortThreshold`, `modelTrainingTimeThreshold` | epochs without improvement before a training stops, time limit in seconds (0 = none) |
+| `baseMutationLevel`, `elitesMutationLevel` | chance that each setting is mutated (default 0.9, and 0.5 in the final "elites" rounds) |
+| `parallelProcessing`, `parallelism`, `modelTrainingFuction` | distributed training: number of parallel jobs and the function that sends a job to a worker |
+| `checkpointFile` | state is saved after every generation and resumed on the next start. Delete the file to start fresh |
+| `limitCopies` | `true`: keep each survivor once and refill at least half of the population with new designs (default `false`) |
+
+`limitCopies` helps most when the score has no luck in it (rule based simulations). When training involves luck, keep about a third of the budget for retraining finalists with `cloneCompete`.
+
+## Mutation helpers
 
 ```js
-var config = {
-        populationSize: taskSettings.populationSize,
-        baseline: taskSettings.baseline,
-        tensors: new DataService.DataSetSources(
-            new DataService.DataSetSource("127.0.0.1", "/boston-housing-training", "3000", "boston-housing-training", 333),
-            new DataService.DataSetSource("127.0.0.1", "/boston-housing-validation", "3000", "boston-housing-validation", 173)
-        ),
-        parameterMutationFunction: (oldPhenotype) => {
-          //build new phenotype. check examples\boston-housing\run-*** for examples
-          return newPhenotype;
-        },
-        modelBuilderFunction: (phenotype) => { 
-          //build tfjs model based on phenotype parameters. check examples\boston-housing\run-*** for examples
-          return model;
-        },
-
-        /* below settings required only for distributed processing */
-        parallelProcessing: true,
-        /* number of parallel workers */
-        parallelism: taskSettings.parallelism,
-        modelTrainingFuction: async () =>{
-          /*
-            worker object from:
-            distributed-training/kubernetes/worker_starter/WorkerTraining - for kubernetes
-            distributed-training/workers/worker_starter/WorkerTraining - for nodejs workers
-          */
-          var workerResponse = await worker.trainModel(phenotype, modelJson, this.tensors, this.validationSplit, this.modelAbortThreshold, this.modelTrainingTimeThreshold);
-          phenotype.epochs = workerResponse.phenotype.epochs;
-          return { validationLoss: workerResponse.validationLoss }
-        }
+parameterMutationFunction: (old) => !old ? randomDesign() : {
+    // step 2, whole numbers, above 0, between 1 and 10
+    hiddenLayers: ga.mutateNumber(old.hiddenLayers, true, 2, true, 1, 10),
+    // multiply or divide by up to 3, between 0.00001 and 0.1
+    learningRate: ga.mutateNumberLog(old.learningRate, 3, 0.00001, 0.1),
+    activation: ga.mutateOptions(old.activation, ga.ACTIVATIONS)
 }
-
-var ga = TFJSGeneticAlgorithmConstructor( config )
-
-//evolve for 5 generations and return the best model
-var bestModel = await ga.evolve(5);
-
-//optional. create 100 clones of the same model. train them and get the one with the best results/weights
-bestModel = await ga.cloneCompete(bestModel, 100);
 ```
-# Tests
-```
-npm test
-```
+Always set a minimum and a maximum, keep steps at about 10-20% of the range, and use `mutateNumberLog` for settings where the order of magnitude matters, such as the learning rate. Start from varied designs rather than copies of one.
 
-# Kubernetes
-The kubernetes example was tested locally using minikube and docker. In order to run the example the following commands need to be executed
+## Distributed training
+
+Jobs travel through RabbitMQ. A job is acknowledged only after it is answered, so the job of a worker that dies is given to another worker, and a job that keeps killing its workers is dropped as failed after 3 attempts. A Node worker thread that dies is retried the same way. Answer queues are deleted after use.
+
+**Local workers** (`distributed-training\kubernetes\worker_local_starter.js`): start RabbitMQ with port 30000 published, then a worker, for example `JOB_NAME=tfjsjob RABBITMQ_HOST=127.0.0.1 RABBITMQ_PORT=30000 python worker-start.py` in `distributed-training\kubernetes\docker\python_worker`. The starter reads `RABBITMQ_HOST` and `RABBITMQ_PORT` (default `localhost:30000`). Pass `"python"` as the fourth `WorkerTraining` argument for the Python worker (a Keras model built by your own `buildModel.py`, see `examples\jena-weather`).
+
+**Kubernetes** (minikube and docker):
 ```
-kubectl create -f https://kubernetes.io/examples/application/job/rabbitmq/rabbitmq-service.yaml
-kubectl create -f https://kubernetes.io/examples/application/job/rabbitmq/rabbitmq-statefulset.yaml
+kubectl apply -f distributed-training\kubernetes\rabbitmq
 kubectl port-forward service/rabbitmq-service 30000:5672
 
-cd distributed-training\kubernetes\docker\worker
+cd distributed-training\kubernetes\docker\worker          # JavaScript worker
 docker build -t tfjs-ks-worker .
+cd ..\python_worker                                          # Python worker
+docker build -t tfjs-ks-python-worker .
 
 minikube image load tfjs-ks-worker:latest
+minikube image load tfjs-ks-python-worker:latest
 
 cd distributed-training\kubernetes
 kubectl apply -f pv-claim.yml
 kubectl apply -f pv-volume.yml
 ```
-### How it works
-WorkerTraining class is creating a job in the kubernetes cluster and the job in its turn is creating a number of pods matching the parallelism parameter. The communication with the workers running in the pods is done using rabbitmq running in the cluster. After the evolution operation is completed the job is deleted together with the pods.
-![](_runtime/screenshots/kb.jpg?raw=true)
+`WorkerTraining` (`worker_starter.js`) creates a Job whose pods match `parallelism`, sends jobs to RabbitMQ and deletes the Job when evolution is done. The RabbitMQ manifest raises `consumer_timeout` to 7 days: RabbitMQ requeues a job that is not acknowledged within 30 minutes by default, which would break long trainings. If you use your own broker, set `consumer_timeout = 604800000` there (RabbitMQ 4 does not accept it as a queue argument). The images do not pin TensorFlow or RabbitMQ versions.
 
-# Jan 19 2025
-Switched model input data to DataSet.
-Added Jena Weather example. To run use any of these(very slow)
-```
-node examples\jena-weather\run-basic.js
-node examples\jena-weather\run-workers.js
-```
-
-# Feb 09 2025
-- Jena Weather Example, Kubernetes only - added support for tensorflow python workers
+## Tests
 
 ```
-cd distributed-training\kubernetes\docker\python_worker
-docker build -t tfjs-ks-python-worker .
-
-minikube image load tfjs-ks-python-worker:latest
-
-node examples\jena-weather\run-kubernetes.js
+npm test                  # GA, mutation, worker threads and neural network tests (no external services)
+npm run test:python       # Python worker unit tests (needs python, tensorflow, pika)
+npm run test:integration  # real RabbitMQ and workers in docker (MODE=...)
+npm run test:k8s          # RabbitMQ and workers as pods in minikube (MODE=python|node)
 ```
+| Suite | What it covers |
+|---|---|
+| `test/fixes.js` | selection, crossover, ids, parallel slots, failed evaluations, checkpoint, optional TensorFlow, `limitCopies`, mutation helpers, worker-thread retry |
+| `test/neural-network.js` | real tfjs models evolved in-process and with worker threads; the stored best model is loaded and predicts the formula |
+| `test_worker.py` | Python worker: batching, early stopping, job retry and give-up, reconnect loop, real trainings |
+| `test/integration/integration.js` | RabbitMQ in docker with `MODE=python-local`, `python-docker` or `node-docker`: training, failed models, 6 parallel jobs, queue cleanup, a worker killed mid-job, a job that kills every worker, a full GA run |
+| `test/integration/k8s.js` | minikube with `MODE=python` or `node`: Job and pods, the same scenarios, deleting a running pod, `stopJob` |
+
+```
+MODE=node-docker npm run test:integration
+MODE=python npm run test:k8s    # minikube must be running and the images built (`python` or `node`)
+# PowerShell: $env:MODE = "node-docker"; npm run test:integration
+```
+
+## Changelog
+
+**1.1.0**
+- Fixed selection (a worse candidate could win), crossover (barely mixed the parents and evaluated a child it threw away), parallel slots, failed and lost jobs, shared candidate ids and ids of stored models, and the Python worker (training length, data batching, early stopping, memory)
+- Jobs are acknowledged after they are answered in both workers, so a dead worker's job is redone; RabbitMQ queues no longer pile up
+- Added `checkpointFile`, `limitCopies` and `mutateNumberLog`; mutation steps are limited to the range and values start inside it
+- TensorFlow is loaded only when used
+- Unit, neural network, integration and minikube tests
+
+**Feb 09 2025** Jena weather example, Kubernetes only: support for TensorFlow Python workers.
+
+**Jan 19 2025** Model input data switched to `DataSet`; Jena weather example added.

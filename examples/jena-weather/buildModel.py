@@ -11,7 +11,6 @@ def buildModel(workerData, inputShape):
 
     if phenotype.modelType == "linear":
         model.add(tf.keras.layers.Flatten())
-        model.add(tf.keras.layers.Dense(units=1))
     elif phenotype.modelType == "mlp":
         model.add(tf.keras.layers.Flatten())
         model.add(tf.keras.layers.Dense(units=phenotype.hiddenLayerUnits, activation=phenotype.activation, kernel_initializer=initializers(phenotype.kernelInitializer)))

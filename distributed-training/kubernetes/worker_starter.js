@@ -36,6 +36,7 @@ function initKB(data) {
 
 
 var DistributedTrainingInterface = require("../DistributedTrainingInterface");
+
 var utils = require("../../utils")
 
 async function readQueue(inputQueue, waitTimeThreshold, rabbitmqConnectionSettings) {
@@ -72,21 +73,21 @@ async function readQueue(inputQueue, waitTimeThreshold, rabbitmqConnectionSettin
                     if (waitTimeThreshold && timeoutInterval) {
                         clearInterval(timeoutInterval);
                     }
+                    var jsonParse = null;
                     if (message) {
-                        var jsonParse = null;
                         try {
                             jsonParse = JSON.parse((message.content).toString());
                         }
                         catch (parseErr) {
                             console.log(`worker response parse error: err: ${parseErr}`)
                         }
-                        resolve(jsonParse);
                     }
-                    else{
-                        resolve(null);
-                    }
-                    await channel.ack(message);
+                    // answer first: deleting the queue calls this function again with an empty message
+                    resolve(jsonParse);
                     try {
+                        if (message) channel.ack(message);
+                        // each job has its own reply queue, so remove it once it is answered
+                        await channel.deleteQueue(inputQueue);
                         await channel.close();
                         await connection.close();
                     }
@@ -101,14 +102,14 @@ async function readQueue(inputQueue, waitTimeThreshold, rabbitmqConnectionSettin
 }
 
 
-async function writeQueue(outputQueue, tfjsJobResponse, rabbitmqConnectionSettings) {
+async function writeQueue(outputQueue, tfjsJobResponse, rabbitmqConnectionSettings, queueArguments) {
     return new Promise(async function (resolve, reject) {
         let connection;
         try {
             connection = await amqp.connect(Object.assign(rabbitmqDefaultConnectionSettings, rabbitmqConnectionSettings));
             const channel = await connection.createChannel();
 
-            await channel.assertQueue(outputQueue, { durable: true });
+            await channel.assertQueue(outputQueue, { durable: true, arguments: queueArguments });
             channel.sendToQueue(outputQueue, Buffer.from(JSON.stringify(tfjsJobResponse)));
             try {
                 await channel.close();
@@ -209,7 +210,7 @@ module.exports = class WorkerTraining extends DistributedTrainingInterface {
             if(settings.kb)
                 this.kb = settings.kb;
         } 
-        initKB(settings.kb);
+        initKB(settings && settings.kb);
         console.log(`jobName ${jobName}`);
     }
 
@@ -259,7 +260,7 @@ module.exports = class WorkerTraining extends DistributedTrainingInterface {
                                             weightData: weightData
 
                                         }));
-                                    ModelStorage.writeModel(phenotype._id, model, tfjsJob.phenotype);
+                                    await ModelStorage.writeModel(phenotype._id, model, tfjsJob.phenotype);
                                 }
                                 break;
                         }

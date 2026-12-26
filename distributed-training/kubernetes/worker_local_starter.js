@@ -2,11 +2,13 @@ const amqp = require("amqplib");
 const tf = require('@tensorflow/tfjs-node');
 var ModelStorage = require("../../model-storage/current")
 
-const queueUrl = "amqp://192.168.2.28:30000";
+const RABBITMQ_HOST = process.env.RABBITMQ_HOST || "localhost";
+const RABBITMQ_PORT = parseInt(process.env.RABBITMQ_PORT || "30000");
+const queueUrl = `amqp://${RABBITMQ_HOST}:${RABBITMQ_PORT}`;
 
 const rabbitmqDefaultConnectionSettings = {
-    hostname: '192.168.2.28',
-    port: 30000,
+    hostname: RABBITMQ_HOST,
+    port: RABBITMQ_PORT,
     username: 'guest',
     password: 'guest',
     protocol: 'amqp',
@@ -17,6 +19,7 @@ const rabbitmqDefaultConnectionSettings = {
 };
 
 var DistributedTrainingInterface = require("../DistributedTrainingInterface");
+
 
 async function readQueue(inputQueue, waitTimeThreshold, rabbitmqConnectionSettings) {
     return new Promise(async function (resolve, reject) {
@@ -52,21 +55,21 @@ async function readQueue(inputQueue, waitTimeThreshold, rabbitmqConnectionSettin
                     if (waitTimeThreshold && timeoutInterval) {
                         clearInterval(timeoutInterval);
                     }
+                    var jsonParse = null;
                     if (message) {
-                        var jsonParse = null;
                         try {
                             jsonParse = JSON.parse((message.content).toString());
                         }
                         catch (parseErr) {
                             console.log(`worker response parse error: err: ${parseErr}`)
                         }
-                        resolve(jsonParse);
                     }
-                    else{
-                        resolve(null);
-                    }
-                    await channel.ack(message);
+                    // answer first: deleting the queue calls this function again with an empty message
+                    resolve(jsonParse);
                     try {
+                        if (message) channel.ack(message);
+                        // each job has its own reply queue, so remove it once it is answered
+                        await channel.deleteQueue(inputQueue);
                         await channel.close();
                         await connection.close();
                     }
@@ -81,14 +84,14 @@ async function readQueue(inputQueue, waitTimeThreshold, rabbitmqConnectionSettin
 }
 
 
-async function writeQueue(outputQueue, tfjsJobResponse, rabbitmqConnectionSettings) {
+async function writeQueue(outputQueue, tfjsJobResponse, rabbitmqConnectionSettings, queueArguments) {
     return new Promise(async function (resolve, reject) {
         let connection;
         try {
             connection = await amqp.connect(Object.assign(rabbitmqDefaultConnectionSettings, rabbitmqConnectionSettings));
             const channel = await connection.createChannel();
 
-            await channel.assertQueue(outputQueue, { durable: true });
+            await channel.assertQueue(outputQueue, { durable: true, arguments: queueArguments });
             channel.sendToQueue(outputQueue, Buffer.from(JSON.stringify(tfjsJobResponse)));
             try {
                 await channel.close();
@@ -142,7 +145,7 @@ module.exports = class WorkerTraining extends DistributedTrainingInterface {
                             modelTrainingTimeThreshold: modelTrainingTimeThreshold,
                             baseline: baseline
                         },
-                    });
+                    }, undefined);
                     var tfjsJob = (await readQueue(`${self.outputQueuePrefix}-${phenotype._id}`, self.podResponseTimeThreshold * 1000));
                     try {
                         if (tfjsJob && tfjsJob.modelJson) {
@@ -163,7 +166,7 @@ module.exports = class WorkerTraining extends DistributedTrainingInterface {
                                                 weightData: weightData
 
                                             }));
-                                        ModelStorage.writeModel(phenotype._id, model);
+                                        await ModelStorage.writeModel(phenotype._id, model);
                                     }
                                     break;
                             }

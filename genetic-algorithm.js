@@ -45,19 +45,6 @@ module.exports = function geneticAlgorithmConstructor(options) {
 
     var settings = settingWithDefaults(options, settingDefaults())
 
-    function waitForCondition(conditionFn, interval = 1000) {
-        return new Promise(resolve => {
-            const checkCondition = () => {
-                if (conditionFn()) {
-                    resolve();
-                } else {
-                    setTimeout(checkCondition, interval);
-                }
-            };
-            checkCondition();
-        });
-    }
-
     function removeArrayItem(array, item) {
         var index = array.indexOf(item);
         if (index !== -1) {
@@ -74,7 +61,7 @@ module.exports = function geneticAlgorithmConstructor(options) {
                     null
             );
             newItem._type = 'MUTATION';
-            newItem._id = utils.guidGenerator();
+            newItem._id = newItem._id || utils.guidGenerator(); // keep the id the model was trained under
 
             settings.population.push(
                 newItem
@@ -92,11 +79,11 @@ module.exports = function geneticAlgorithmConstructor(options) {
             var requiredPopulation = settings.populationSize - settings.population.length;
             var promises = [];
             for (var i = 0; i < requiredPopulation; i++) {
-                var newPromise = mutate(cloneJSON(getPhenotypeToClone()));
+                let newPromise = mutate(cloneJSON(getPhenotypeToClone()));
                 promises.push(newPromise);
                 newPromise.then(newItem=>{
                         newItem._type = 'MUTATION';
-                        newItem._id = utils.guidGenerator();
+                        newItem._id = newItem._id || utils.guidGenerator(); // keep the id the model was trained under
     
                         settings.population.push(
                             newItem
@@ -114,7 +101,7 @@ module.exports = function geneticAlgorithmConstructor(options) {
                     //     )
                     // });
                     // promises = [];
-                    await waitForCondition(()=> promises.length < settings.parallelism)
+                    while (promises.length >= settings.parallelism) await Promise.race(promises)
                 }       
             }
             if (promises.length) {
@@ -176,7 +163,7 @@ module.exports = function geneticAlgorithmConstructor(options) {
             nextGeneration.push(phenotype)
 
             if (doesABeatB(phenotype, competitor)) {
-                var newPromise;
+                let newPromise;
                 if (Math.random() < 0.5) {
                     if (settings.parallelProcessing){
                         newPromise = mutate(phenotype);
@@ -204,7 +191,7 @@ module.exports = function geneticAlgorithmConstructor(options) {
                     // var responses = await Promise.all(promises);
                     // nextGeneration.push(...responses);
                     // promises = [];
-                    await waitForCondition(()=> promises.length < settings.parallelism)
+                    while (promises.length >= settings.parallelism) await Promise.race(promises)
                 }     
             } else {
                 nextGeneration.push(competitor)
@@ -260,7 +247,7 @@ module.exports = function geneticAlgorithmConstructor(options) {
                     phenotype._id = utils.guidGenerator();
 
                     if (settings.parallelProcessing) {  
-                        var newPromise = settings.cloneFunction(phenotype);
+                        let newPromise = settings.cloneFunction(phenotype);
                         promises.push(newPromise);    
                         newPromise.then(r=>{
                             res.push(r);
@@ -270,7 +257,7 @@ module.exports = function geneticAlgorithmConstructor(options) {
                             // var responses = await Promise.all(promises);
                             // res.push(...responses);
                             // promises = [];
-                            await waitForCondition(()=> promises.length < settings.parallelism)
+                            while (promises.length >= settings.parallelism) await Promise.race(promises)
                         }
                     }                    
                     else {

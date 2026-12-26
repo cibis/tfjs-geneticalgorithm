@@ -73,7 +73,7 @@ async function testPredefinedModelsAgainstGA() {
                     return {
                         epochs: ga.mutateNumber(oldPhenotype.epochs, true, 10, true, 70),
                         batchSize: ga.mutateNumber(oldPhenotype.batchSize, true, 5, true, 10),
-                        learningRate: ga.mutateNumber(oldPhenotype.learningRate, false, 0.005, true),
+                        learningRate: ga.mutateNumberLog(oldPhenotype.learningRate, 3, 0.00001, 0.1),
                         hiddenLayers: ga.mutateNumber(oldPhenotype.hiddenLayers, true, 2, false, 0, 10),
                         hiddenLayerUnits: ga.mutateNumber(oldPhenotype.hiddenLayerUnits, true, 100, true, 1, 300),
                         activation: ga.mutateOptions(oldPhenotype.activation, ga.ACTIVATIONS),

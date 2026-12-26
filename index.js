@@ -1,10 +1,11 @@
-const tf = require('@tensorflow/tfjs-node');
-var asciichart = require ('asciichart')
 const utils = require('./utils')
+const tf = utils.lazy(() => require('@tensorflow/tfjs-node'));
+const fs = require('fs');
+var asciichart = require ('asciichart')
 
 var geneticAlgorithmConstructor = require("./genetic-algorithm")
-var ModelStorage = require("./model-storage/current")
-var DataService = require('./data-service');
+var ModelStorage = utils.lazy(() => require("./model-storage/current"))
+var DataService = utils.lazy(() => require('./data-service'));
 
 module.exports = function TFJSGeneticAlgorithmConstructor(options) {
     var startTime, endTime;
@@ -64,6 +65,11 @@ module.exports = function TFJSGeneticAlgorithmConstructor(options) {
             validationSplit: 0.2,
             populationSize: 100,
             bestPresenceFactor: 2,
+            /**
+             * true: keep each surviving candidate once and refill at least half of the population with new ones.
+             * false: past winners are copied into the population (see bestPresenceFactor), which leaves fewer places for new candidates
+             */
+            limitCopies: false,
 
             //change it to return the model so it can be saved to the file system and the loss
             modelTrainingFuction: async function (phenotype, model) {
@@ -210,6 +216,7 @@ module.exports = function TFJSGeneticAlgorithmConstructor(options) {
         settings.validationSplit = settings.validationSplit || defaults.validationSplit
         settings.populationSize = settings.populationSize || defaults.populationSize
         settings.bestPresenceFactor = settings.bestPresenceFactor || defaults.bestPresenceFactor
+        settings.limitCopies = settings.limitCopies || defaults.limitCopies
         
         settings.parameterMutationFunction = settings.parameterMutationFunction || defaults.parameterMutationFunction
         settings.optimizerBuilderFunction = settings.optimizerBuilderFunction || defaults.optimizerBuilderFunction
@@ -225,6 +232,11 @@ module.exports = function TFJSGeneticAlgorithmConstructor(options) {
 
     var settings = settingWithDefaults(options, settingDefaults());
 
+    async function train(phenotype, model) {
+        try { return await settings.modelTrainingFuction(phenotype, model); }
+        catch (err) { console.log(`Evaluation failed: ${err}`); return { validationLoss: NaN, phenotype: phenotype }; }
+    }
+
     var ga = geneticAlgorithmConstructor({
         parallelProcessing: settings.parallelProcessing,
         parallelism: settings.parallelism,
@@ -233,7 +245,7 @@ module.exports = function TFJSGeneticAlgorithmConstructor(options) {
         cloneFunction: async function (phenotype) {
             initPhenotype(phenotype);
             var model = settings.modelBuilderFunction(phenotype);
-            var trainingRes = (await settings.modelTrainingFuction(phenotype, model));
+            var trainingRes = (await train(phenotype, model));
             var validationLoss = parseFloat(trainingRes.validationLoss);
             phenotype._type = 'CLONE';
             phenotype.validationLoss = validationLoss;
@@ -242,10 +254,10 @@ module.exports = function TFJSGeneticAlgorithmConstructor(options) {
         },        
         mutationFunction: async function (phenotype) {
             phenotype = settings.parameterMutationFunction(phenotype);
-            initPhenotype(phenotype);
-            var model = settings.modelBuilderFunction(phenotype);
-            var validationLoss = (await settings.modelTrainingFuction(phenotype, model)).validationLoss;
+            // a new id before training: workers use it to return the result to the right candidate
             phenotype._id = utils.guidGenerator();
+            var model = settings.modelBuilderFunction(phenotype);
+            var validationLoss = (await train(phenotype, model)).validationLoss;
             phenotype._type = 'MUTATION';
             phenotype.validationLoss = parseFloat(validationLoss);
             return phenotype;
@@ -255,23 +267,18 @@ module.exports = function TFJSGeneticAlgorithmConstructor(options) {
             Object.keys(a).forEach(function (akey) {
                 Object.keys(b).forEach(function (bkey) {
                     if (akey == bkey) {
-                        a[akey] = crossoverProperties(a[akey], b[akey]);
-                        b[akey] = crossoverProperties(a[akey], b[akey]);
+                        if (Math.random() < 0.5) a[akey] = b[akey];
                     }
                 });
             });
-            initPhenotype(a);
-            initPhenotype(b);
-            var amodel = settings.modelBuilderFunction(a);
-            var bmodel = settings.modelBuilderFunction(b);
-            var aValidationLoss = parseFloat((await settings.modelTrainingFuction(a, amodel)).validationLoss);
-            var bValidationLoss = parseFloat((await settings.modelTrainingFuction(b, bmodel)).validationLoss);
+            // new ids before training: the copied ones belong to the parents
             a._id = utils.guidGenerator();
             b._id = utils.guidGenerator();
+            var amodel = settings.modelBuilderFunction(a);
+            var aValidationLoss = parseFloat((await train(a, amodel)).validationLoss);
             a._type = 'CROSSOVER';
             b._type = 'CROSSOVER';
             a.validationLoss = aValidationLoss;
-            b.validationLoss = bValidationLoss;
             return [a, b]
         },
 
@@ -281,12 +288,9 @@ module.exports = function TFJSGeneticAlgorithmConstructor(options) {
         },
 
         doesABeatBFunction: function (a, b) {
-            if (isNaN(a.validationLoss)) return b;
-            if (isNaN(b.validationLoss)) return a;
-            if (a.validationLoss <= b.validationLoss)
-                return a;
-            else
-                return b;
+            if (isNaN(a.validationLoss)) return false;
+            if (isNaN(b.validationLoss)) return true;
+            return a.validationLoss <= b.validationLoss;
         }
     });
 
@@ -302,12 +306,17 @@ module.exports = function TFJSGeneticAlgorithmConstructor(options) {
                 filteredPopulation = filteredPopulation.concat(generationsBest);
             }            
             filteredPopulation = filteredPopulation.sort((a,b) => (parseFloat(a.validationLoss) > parseFloat(b.validationLoss)) ? 1 : ((parseFloat(b.validationLoss) > parseFloat(a.validationLoss)) ? -1 : 0));
+            if (settings.limitCopies) {
+                var ids = new Set();
+                filteredPopulation = filteredPopulation.filter(o => !ids.has(o._id) && ids.add(o._id));
+                filteredPopulation = getArrayPercent(filteredPopulation, 100 * settings.populationSize / 2 / Math.max(filteredPopulation.length, settings.populationSize / 2));
+            }
             filteredPopulation = filteredPopulation.slice(0, settings.populationSize);
         // filteredPopulation = getArrayPercent(
         //     filterPopulation,
         //     50);
         console.log(`removing perspectiveless models. removed ${ ga.population().length - filteredPopulation.length }`);
-        filteredPopulation = filteredPopulation.length ? filteredPopulation : ga.best();
+        filteredPopulation = filteredPopulation.length ? filteredPopulation : [ga.best()];
         ga.updatePopulation(filteredPopulation);
     }
 
@@ -328,7 +337,13 @@ module.exports = function TFJSGeneticAlgorithmConstructor(options) {
             evolveGenerations = evolveGenerations || 1;
             var generationBest = [];
             var plotData = [];
-            for (var i = 0; i < evolveGenerations; i++) {
+            var firstGeneration = 0;
+            if (options.checkpointFile && fs.existsSync(options.checkpointFile)) {
+                var saved = JSON.parse(fs.readFileSync(options.checkpointFile));
+                firstGeneration = saved.generation; generationBest = saved.generationBest; plotData = saved.plotData;
+                ga.updatePopulation(saved.population);
+            }
+            for (var i = firstGeneration; i < evolveGenerations; i++) {
                 console.log(`Evolve generation ${i + 1} `)
                 console.log("============================================================\n");
                 await ga.evolve();
@@ -341,6 +356,10 @@ module.exports = function TFJSGeneticAlgorithmConstructor(options) {
                 console.log(ga.best());
                 generationBest.push(ga.best());
                 filterPopulation(generationBest);
+                if (options.checkpointFile) {
+                    fs.writeFileSync(options.checkpointFile + '.tmp', JSON.stringify({ generation: i + 1, generationBest, plotData, population: ga.population() }));
+                    fs.renameSync(options.checkpointFile + '.tmp', options.checkpointFile);
+                }
                 console.log("loss change over generaions");
                 console.log(asciichart.plot(plotData));
             }
@@ -401,6 +420,11 @@ module.exports = function TFJSGeneticAlgorithmConstructor(options) {
 
         mutateNumber: function (n, stripDecimals, maximumChange, alwaysBiggerThanZero, permittedMinimum, permittedMaximum, callStackSize) {
             n = parseFloat(n);
+            // start from a permitted value, also when this setting is not mutated this time
+            if (n < permittedMinimum) n = permittedMinimum;
+            if (n > permittedMaximum) n = permittedMaximum;
+            // a step wider than the permitted range would nearly always miss it and leave the value unchanged
+            if (permittedMaximum - permittedMinimum < maximumChange) maximumChange = permittedMaximum - permittedMinimum;
             if (Math.random() > _mutationLevel) return n;
             if (callStackSize && callStackSize > 100) return n;
             var res = n;
@@ -429,6 +453,20 @@ module.exports = function TFJSGeneticAlgorithmConstructor(options) {
             return res;
         },
 
+        /**
+         * For settings that matter by their order of magnitude, such as the learning rate: multiplies or divides by up to maximumFactor.
+         * mutateNumberLog(0.01, 3, 0.00001, 0.1) returns a value between 0.0033 and 0.03
+         */
+        mutateNumberLog: function (n, maximumFactor, permittedMinimum, permittedMaximum) {
+            if (!(permittedMinimum > 0) || !(permittedMaximum >= permittedMinimum) || !(maximumFactor > 1)) throw Error("mutateNumberLog needs maximumFactor > 1 and a permitted range above 0");
+            n = Math.min(permittedMaximum, Math.max(permittedMinimum, parseFloat(n)));
+            if (Math.random() > _mutationLevel || permittedMinimum == permittedMaximum) return n;
+            var res;
+            do {
+                res = n * Math.pow(maximumFactor, Math.random() * 2 - 1);
+            } while (res < permittedMinimum || res > permittedMaximum);
+            return res;
+        },
         mutateOptions: function (currentOption, availableOptions) {
             if (Math.random() > _mutationLevel) return currentOption;
             return availableOptions[Math.floor(Math.random() * availableOptions.length)]

@@ -8,7 +8,14 @@ module.exports = class WorkerTraining extends DistributedTrainingInterface {
         this.workerPath = workerPath;
     }
 
-    trainModel(phenotype/*, modelJson*/, tensors, validationSplit, modelAbortThreshold, modelTrainingTimeThreshold) {
+    async trainModel(...args) {
+        for (var attempt = 1; ; attempt++) {
+            try { return await this.runOnce(...args); }
+            catch (err) { if (attempt >= 3) throw err; }
+        }
+    }
+
+    runOnce(phenotype/*, modelJson*/, tensors, validationSplit, modelAbortThreshold, modelTrainingTimeThreshold) {
         var self = this;
         return new Promise((resolve, reject) => {
             var runTask = async function (resolve, reject) {
@@ -35,6 +42,7 @@ module.exports = class WorkerTraining extends DistributedTrainingInterface {
                         resolve(data);
                         worker.terminate();
                       });
+                      worker.on("exit", (code) => reject(new Error(`worker exited early (code ${code})`)));
                       worker.on("error", (msg) => {
                         reject(`An error ocurred: ${msg}`);
                         worker.terminate();

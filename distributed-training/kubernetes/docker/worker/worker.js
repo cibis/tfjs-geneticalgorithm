@@ -321,45 +321,6 @@ async function trainModel(workerData) {
   }
 }
 
-async function readQueue() {
-  console.log(`${Date.now()} readQueue() start`);
-  return new Promise(async function (resolve, reject) {
-    try {
-      const connection = await amqp.connect(queueUrl);
-      const channel = await connection.createChannel();
-
-      process.once("SIGINT", async () => {
-        await channel.close();
-        await connection.close();
-        resolve(null);
-      });
-
-      await channel.assertQueue(inputQueue, { durable: true });
-      await channel.prefetch(1);
-
-      await channel.consume(
-        inputQueue,
-        async (message) => {
-          if (message) {
-            resolve(JSON.parse(message.content.toString()));
-          }
-          else {
-            resolve(null);
-          }
-          await channel.ack(message);
-          await channel.close();
-          await connection.close();
-          console.log(`${Date.now()} readQueue() closing channel`);
-        }
-      );
-
-    } catch (err) {
-      reject(err);
-    }
-  });
-}
-
-
 async function writeQueue(id, tfjsJobResponse) {
   return new Promise(async function (resolve, reject) {
     var outputQueue = `${outputQueuePrefix}-${id}`;
@@ -382,17 +343,82 @@ async function writeQueue(id, tfjsJobResponse) {
   });
 }
 
+const MAX_JOB_ATTEMPTS = 3;
+// A job is held until it is answered. RabbitMQ allows 30 minutes for that by default, too short for long trainings:
+// raise consumer_timeout on the broker (see rabbitmq/rabbitmq-statefulset.yaml). RabbitMQ 4 rejects it as a queue argument.
+
+// The job is acknowledged only once it is answered. If this worker dies first, RabbitMQ gives the job to another
+// worker, marked as redelivered. It is then sent again with a counter, so that a job which always kills its worker
+// is given up after MAX_JOB_ATTEMPTS.
+async function handleMessage(channel, message) {
+  var workerData;
+  try {
+    workerData = JSON.parse(message.content.toString()).workerData;
+    workerData.phenotype._id;
+  }
+  catch (err) {
+    console.log("Unreadable job dropped");
+    channel.ack(message);
+    return;
+  }
+  var phenotype = workerData.phenotype;
+  var attempt = ((message.properties.headers || {})["x-attempt"]) || 1;
+  if (message.fields.redelivered) {
+    attempt++;
+    if (attempt > MAX_JOB_ATTEMPTS) {
+      await writeQueue(phenotype._id, { validationLoss: NaN, phenotype: phenotype, error: `worker lost ${MAX_JOB_ATTEMPTS} times` });
+    } else {
+      channel.sendToQueue(inputQueue, message.content, { persistent: true, headers: { "x-attempt": attempt } });
+    }
+    channel.ack(message);
+    return;
+  }
+  var response = await trainModel(workerData);
+  try {
+    await writeQueue(response.phenotype._id, response);
+  }
+  catch (err) {
+    // not answered: give the job back
+    console.log(`Could not answer the job: ${err}`);
+    channel.nack(message, false, true);
+    return;
+  }
+  channel.ack(message);
+}
+
+function consume() {
+  return new Promise(async function (resolve, reject) {
+    try {
+      const connection = await amqp.connect(queueUrl);
+      const channel = await connection.createChannel();
+      connection.on("close", () => resolve());
+      connection.on("error", (err) => console.log(`connection error: ${err}`));
+      channel.on("error", (err) => console.log(`channel error: ${err}`));
+      process.once("SIGINT", () => process.exit(0));
+      await channel.assertQueue(inputQueue, { durable: true });
+      await channel.prefetch(1);
+      await channel.consume(inputQueue, async (message) => {
+        if (!message) return;
+        try { await handleMessage(channel, message); }
+        catch (err) { console.log(`Worker job Error: ${err} stack: ${err.stack}`); }
+      });
+    } catch (err) {
+      reject(err);
+    }
+  });
+}
+
 async function main() {
   console.log(`${Date.now()} main() start`);
   while (true) {
     try {
-      var tfjsJob = await readQueue();
-      var response = await trainModel(tfjsJob.workerData);
-      await writeQueue(response.phenotype._id, response);
+      await consume();
     }
     catch (err) {
-      console.log(`Worker trainModel Error: ${err} stack: ${err.stack}`)
+      console.log(`Worker Error: ${err} stack: ${err.stack}`)
     }
+    console.log("trying to re-establish connection");
+    await new Promise(r => setTimeout(r, 3000));
   }
 }
 
