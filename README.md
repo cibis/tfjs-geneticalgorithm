@@ -50,6 +50,8 @@ best = await ga.cloneCompete(best, 100);         // optional: retrain 100 copies
 | `baseMutationLevel`, `elitesMutationLevel` | chance that each setting is mutated (default 0.9, and 0.5 in the final "elites" rounds) |
 | `parallelProcessing`, `parallelism`, `modelTrainingFuction` | distributed training: number of parallel jobs and the function that sends a job to a worker |
 | `checkpointFile` | state is saved after every generation and resumed on the next start. Delete the file to start fresh |
+| `random` | optional `() => number` in [0,1) used for every random choice (selection, mutation, crossover, the `mutate*` helpers, candidate ids). Default `Math.random`. Pass a seeded function (for example one seeded per generation) to make a run repeatable |
+| `checkpointStore` | optional `{ read(): Promise<object\|undefined>, write(obj): Promise<void> }` used instead of `checkpointFile` when given, for example to keep the checkpoint in a blob store. `read` returns the last saved object or `undefined`; `write` gets the whole state after every generation |
 | `limitCopies` | `true`: keep each survivor once and refill at least half of the population with new designs (default `false`) |
 
 `limitCopies` helps most when the score has no luck in it (rule based simulations). When training involves luck, keep about a third of the budget for retraining finalists with `cloneCompete`.
@@ -102,6 +104,7 @@ npm run test:k8s          # RabbitMQ and workers as pods in minikube (MODE=pytho
 ```
 | Suite | What it covers |
 |---|---|
+| `test/random-and-store.js` | seeded `random` gives the same evolution, `checkpointStore` read and write, defaults unchanged |
 | `test/fixes.js` | selection, crossover, ids, parallel slots, failed evaluations, checkpoint, optional TensorFlow, `limitCopies`, mutation helpers, worker-thread retry |
 | `test/neural-network.js` | real tfjs models evolved in-process and with worker threads; the stored best model is loaded and predicts the formula |
 | `test_worker.py` | Python worker: batching, early stopping, job retry and give-up, reconnect loop, real trainings |

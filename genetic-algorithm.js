@@ -19,6 +19,8 @@ module.exports = function geneticAlgorithmConstructor(options) {
 
             population: [],
             populationSize: 100,
+
+            random: Math.random,
         }
     }
 
@@ -33,6 +35,8 @@ module.exports = function geneticAlgorithmConstructor(options) {
         settings.fitnessFunction = settings.fitnessFunction || defaults.fitnessFunction
 
         settings.doesABeatBFunction = settings.doesABeatBFunction || defaults.doesABeatBFunction
+
+        settings.random = settings.random || defaults.random
 
         settings.population = settings.population || defaults.population
         // if ( settings.population.length <= 0 ) throw Error("population must be an array and contain at least 1 phenotypes")
@@ -57,11 +61,11 @@ module.exports = function geneticAlgorithmConstructor(options) {
         var addNewPhenotype = async () => {
             var newItem = await mutate(
                 settings.population.length ?
-                    cloneJSON(settings.population[Math.floor(Math.random() * size)]) :
+                    cloneJSON(settings.population[Math.floor(settings.random() * size)]) :
                     null
             );
             newItem._type = 'MUTATION';
-            newItem._id = newItem._id || utils.guidGenerator(); // keep the id the model was trained under
+            newItem._id = newItem._id || utils.guidGenerator(settings.random); // keep the id the model was trained under
 
             settings.population.push(
                 newItem
@@ -72,7 +76,7 @@ module.exports = function geneticAlgorithmConstructor(options) {
             if(!settings.population.length){
                 return settings.parameterMutationFunction();
             }
-            return settings.population[Math.floor(Math.random() * size)];
+            return settings.population[Math.floor(settings.random() * size)];
         }
 
         if (settings.parallelProcessing) {
@@ -83,7 +87,7 @@ module.exports = function geneticAlgorithmConstructor(options) {
                 promises.push(newPromise);
                 newPromise.then(newItem=>{
                         newItem._type = 'MUTATION';
-                        newItem._id = newItem._id || utils.guidGenerator(); // keep the id the model was trained under
+                        newItem._id = newItem._id || utils.guidGenerator(settings.random); // keep the id the model was trained under
     
                         settings.population.push(
                             newItem
@@ -94,7 +98,7 @@ module.exports = function geneticAlgorithmConstructor(options) {
                     // var responses = await Promise.all(promises);
                     // responses.forEach(newItem => {
                     //     newItem._type = 'MUTATION';
-                    //     newItem._id = utils.guidGenerator();
+                    //     newItem._id = utils.guidGenerator(settings.random);
     
                     //     settings.population.push(
                     //         newItem
@@ -109,7 +113,7 @@ module.exports = function geneticAlgorithmConstructor(options) {
                 // var responses = await Promise.all(promises);
                 // responses.forEach(newItem => {
                 //     newItem._type = 'MUTATION';
-                //     newItem._id = utils.guidGenerator();
+                //     newItem._id = utils.guidGenerator(settings.random);
 
                 //     settings.population.push(
                 //         newItem
@@ -131,15 +135,15 @@ module.exports = function geneticAlgorithmConstructor(options) {
 
     async function mutate(phenotype) {
         phenotype = cloneJSON(phenotype);
-        if(phenotype) phenotype._id = utils.guidGenerator();
+        if(phenotype) phenotype._id = utils.guidGenerator(settings.random);
         return await settings.mutationFunction(phenotype)
     }
 
     async function crossover(phenotype) {
         phenotype = cloneJSON(phenotype)
-        var mate = settings.population[Math.floor(Math.random() * settings.population.length)]
+        var mate = settings.population[Math.floor(settings.random() * settings.population.length)]
         mate = cloneJSON(mate)
-        mate._id = utils.guidGenerator();
+        mate._id = utils.guidGenerator(settings.random);
         return (await settings.crossoverFunction(phenotype, mate))[0]
     }
 
@@ -164,7 +168,7 @@ module.exports = function geneticAlgorithmConstructor(options) {
 
             if (doesABeatB(phenotype, competitor)) {
                 let newPromise;
-                if (Math.random() < 0.5) {
+                if (settings.random() < 0.5) {
                     if (settings.parallelProcessing){
                         newPromise = mutate(phenotype);
                         promises.push(newPromise);    
@@ -209,7 +213,7 @@ module.exports = function geneticAlgorithmConstructor(options) {
     function randomizePopulationOrder() {
 
         for (var index = 0; index < settings.population.length; index++) {
-            var otherIndex = Math.floor(Math.random() * settings.population.length)
+            var otherIndex = Math.floor(settings.random() * settings.population.length)
             var temp = settings.population[otherIndex]
             settings.population[otherIndex] = settings.population[index]
             settings.population[index] = temp
@@ -244,7 +248,7 @@ module.exports = function geneticAlgorithmConstructor(options) {
                 var promises = [];
                 for (var i = 0; i < competitionSize; i++) {
                     phenotype = cloneJSON(phenotype);
-                    phenotype._id = utils.guidGenerator();
+                    phenotype._id = utils.guidGenerator(settings.random);
 
                     if (settings.parallelProcessing) {  
                         let newPromise = settings.cloneFunction(phenotype);

@@ -40,13 +40,13 @@ module.exports = function TFJSGeneticAlgorithmConstructor(options) {
     }
 
     function crossoverProperties(propA, propB) {
-        var r = Math.random();
+        var r = settings.random();
         if (r < _mutationLevel) return propB;
         return propA;
     }
 
     function initPhenotype(phenotype){
-        if(!phenotype._id) phenotype._id = utils.guidGenerator();
+        if(!phenotype._id) phenotype._id = utils.guidGenerator(settings.random);
     }
 
     function settingDefaults() {
@@ -70,6 +70,8 @@ module.exports = function TFJSGeneticAlgorithmConstructor(options) {
              * false: past winners are copied into the population (see bestPresenceFactor), which leaves fewer places for new candidates
              */
             limitCopies: false,
+            /** () => number in [0,1) used for every random choice; default Math.random. Pass a seeded one to make a generation repeatable */
+            random: Math.random,
 
             //change it to return the model so it can be saved to the file system and the loss
             modelTrainingFuction: async function (phenotype, model) {
@@ -217,6 +219,7 @@ module.exports = function TFJSGeneticAlgorithmConstructor(options) {
         settings.populationSize = settings.populationSize || defaults.populationSize
         settings.bestPresenceFactor = settings.bestPresenceFactor || defaults.bestPresenceFactor
         settings.limitCopies = settings.limitCopies || defaults.limitCopies
+        settings.random = settings.random || defaults.random
         
         settings.parameterMutationFunction = settings.parameterMutationFunction || defaults.parameterMutationFunction
         settings.optimizerBuilderFunction = settings.optimizerBuilderFunction || defaults.optimizerBuilderFunction
@@ -241,6 +244,7 @@ module.exports = function TFJSGeneticAlgorithmConstructor(options) {
         parallelProcessing: settings.parallelProcessing,
         parallelism: settings.parallelism,
         populationSize: settings.populationSize,
+        random: function () { return settings.random() },
         parameterMutationFunction: settings.parameterMutationFunction,
         cloneFunction: async function (phenotype) {
             initPhenotype(phenotype);
@@ -255,7 +259,7 @@ module.exports = function TFJSGeneticAlgorithmConstructor(options) {
         mutationFunction: async function (phenotype) {
             phenotype = settings.parameterMutationFunction(phenotype);
             // a new id before training: workers use it to return the result to the right candidate
-            phenotype._id = utils.guidGenerator();
+            phenotype._id = utils.guidGenerator(settings.random);
             var model = settings.modelBuilderFunction(phenotype);
             var validationLoss = (await train(phenotype, model)).validationLoss;
             phenotype._type = 'MUTATION';
@@ -267,13 +271,13 @@ module.exports = function TFJSGeneticAlgorithmConstructor(options) {
             Object.keys(a).forEach(function (akey) {
                 Object.keys(b).forEach(function (bkey) {
                     if (akey == bkey) {
-                        if (Math.random() < 0.5) a[akey] = b[akey];
+                        if (settings.random() < 0.5) a[akey] = b[akey];
                     }
                 });
             });
             // new ids before training: the copied ones belong to the parents
-            a._id = utils.guidGenerator();
-            b._id = utils.guidGenerator();
+            a._id = utils.guidGenerator(settings.random);
+            b._id = utils.guidGenerator(settings.random);
             var amodel = settings.modelBuilderFunction(a);
             var aValidationLoss = parseFloat((await train(a, amodel)).validationLoss);
             a._type = 'CROSSOVER';
@@ -338,8 +342,10 @@ module.exports = function TFJSGeneticAlgorithmConstructor(options) {
             var generationBest = [];
             var plotData = [];
             var firstGeneration = 0;
-            if (options.checkpointFile && fs.existsSync(options.checkpointFile)) {
-                var saved = JSON.parse(fs.readFileSync(options.checkpointFile));
+            var saved;
+            if (options.checkpointStore) saved = await options.checkpointStore.read();
+            else if (options.checkpointFile && fs.existsSync(options.checkpointFile)) saved = JSON.parse(fs.readFileSync(options.checkpointFile));
+            if (saved) {
                 firstGeneration = saved.generation; generationBest = saved.generationBest; plotData = saved.plotData;
                 ga.updatePopulation(saved.population);
             }
@@ -356,7 +362,9 @@ module.exports = function TFJSGeneticAlgorithmConstructor(options) {
                 console.log(ga.best());
                 generationBest.push(ga.best());
                 filterPopulation(generationBest);
-                if (options.checkpointFile) {
+                if (options.checkpointStore) {
+                    await options.checkpointStore.write({ generation: i + 1, generationBest, plotData, population: ga.population() });
+                } else if (options.checkpointFile) {
                     fs.writeFileSync(options.checkpointFile + '.tmp', JSON.stringify({ generation: i + 1, generationBest, plotData, population: ga.population() }));
                     fs.renameSync(options.checkpointFile + '.tmp', options.checkpointFile);
                 }
@@ -425,16 +433,16 @@ module.exports = function TFJSGeneticAlgorithmConstructor(options) {
             if (n > permittedMaximum) n = permittedMaximum;
             // a step wider than the permitted range would nearly always miss it and leave the value unchanged
             if (permittedMaximum - permittedMinimum < maximumChange) maximumChange = permittedMaximum - permittedMinimum;
-            if (Math.random() > _mutationLevel) return n;
+            if (settings.random() > _mutationLevel) return n;
             if (callStackSize && callStackSize > 100) return n;
             var res = n;
             var changeDirection = 1;
-            if (Math.random() < 0.5) changeDirection = -1;
-            if (res == 0 && Math.random() < 0.5 && !alwaysBiggerThanZero) {
+            if (settings.random() < 0.5) changeDirection = -1;
+            if (res == 0 && settings.random() < 0.5 && !alwaysBiggerThanZero) {
                 res = maximumChange;
             }
 
-            var actualChange = Math.random() * 100;
+            var actualChange = settings.random() * 100;
             res = res + (maximumChange / 100 * actualChange * changeDirection);
             if (stripDecimals) {
                 res = Math.round(res);
@@ -442,7 +450,7 @@ module.exports = function TFJSGeneticAlgorithmConstructor(options) {
 
             if (alwaysBiggerThanZero && res <= 0) res = n;
             
-            if (res < permittedMinimum && !alwaysBiggerThanZero && Math.random() < 0.5){
+            if (res < permittedMinimum && !alwaysBiggerThanZero && settings.random() < 0.5){
             	res = 0;
             } 
 
@@ -460,16 +468,16 @@ module.exports = function TFJSGeneticAlgorithmConstructor(options) {
         mutateNumberLog: function (n, maximumFactor, permittedMinimum, permittedMaximum) {
             if (!(permittedMinimum > 0) || !(permittedMaximum >= permittedMinimum) || !(maximumFactor > 1)) throw Error("mutateNumberLog needs maximumFactor > 1 and a permitted range above 0");
             n = Math.min(permittedMaximum, Math.max(permittedMinimum, parseFloat(n)));
-            if (Math.random() > _mutationLevel || permittedMinimum == permittedMaximum) return n;
+            if (settings.random() > _mutationLevel || permittedMinimum == permittedMaximum) return n;
             var res;
             do {
-                res = n * Math.pow(maximumFactor, Math.random() * 2 - 1);
+                res = n * Math.pow(maximumFactor, settings.random() * 2 - 1);
             } while (res < permittedMinimum || res > permittedMaximum);
             return res;
         },
         mutateOptions: function (currentOption, availableOptions) {
-            if (Math.random() > _mutationLevel) return currentOption;
-            return availableOptions[Math.floor(Math.random() * availableOptions.length)]
+            if (settings.random() > _mutationLevel) return currentOption;
+            return availableOptions[Math.floor(settings.random() * availableOptions.length)]
         },
         optimizerBuilderFunction: function (optimizer, learningRate) {
             var res;

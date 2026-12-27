@@ -1,9 +1,10 @@
 const lazy = load => new Proxy({}, { get: (_, k) => load()[k] });
 const tf = lazy(() => require('@tensorflow/tfjs-node'));
 
-function guidGenerator() {
+function guidGenerator(random) {
+    random = random || Math.random;
     var S4 = function () {
-        return (((1 + Math.random()) * 0x10000) | 0).toString(16).substring(1);
+        return (((1 + random()) * 0x10000) | 0).toString(16).substring(1);
     };
     return (S4() + S4() + "-" + S4() + "-" + S4() + "-" + S4() + "-" + S4() + S4() + S4());
 }
